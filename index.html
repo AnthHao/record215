@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>精二1级五星队</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-mark" src="brand-icon.jpg" alt="精二1级五星队" />
+      <div class="brand-text">
+        <h1>精二1级五星队</h1>
+      </div>
+    </div>
+    <nav class="tabs" id="typeTabs"></nav>
+    <div class="search">
+      <input id="search" type="search" placeholder="搜索关卡 / 干员 / 作者…" autocomplete="off" />
+    </div>
+    <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换明暗模式">☾</button>
+  </header>
+
+  <div class="layout">
+    <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="折叠侧栏">‹</button>
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="content" id="content"></main>
+  </div>
+
+  <button class="menu-toggle" id="menuToggle" aria-label="切换活动列表">☰ 活动</button>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
