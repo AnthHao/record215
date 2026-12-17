@@ -1,17 +1,15 @@
 (function () {
   "use strict";
-  if (!window.DATA?.fiveStars) {
+  if (!window.DATA?.roster) {
     document.getElementById("content").textContent = "请先在项目根目录运行 python build_site.py 生成数据，然后刷新页面。";
     return;
   }
   const DATA = window.DATA;
   const EVENTS = DATA.events;
-  const OPS = DATA.operatorStats || [];
   const HOME_TAB = "首页";
-  const OP_TAB = "干员统计";
-  const FIVE_TAB = "五星独享";
-  const FIVE = DATA.fiveStars;
-  const YEARS = [...new Set(FIVE.map(o => o.released.slice(0, 4)))];
+  const EXCLUSIVE_TAB = "独享纪录";
+  const ROSTER = DATA.roster;
+  const YEARS = [...new Set(ROSTER.map(o => o.released.slice(0, 4)))];
   const PAGE_SIZE = 20;
   const TYPE_LABELS = { SS: "SideStory" };
   const typeLabel = (t) => TYPE_LABELS[t] || t;
@@ -23,13 +21,14 @@
     for (const s of e.stages)
       for (const r of s.records)
         ALL_RECORDS.push({ evId: e.id, ev: e.name, type: e.type, stage: [s.name,s.title].filter(Boolean).join(" · "), rec: r });
-  const BY_DATE = ALL_RECORDS.slice().sort(
-    (a, b) => b.rec.id.localeCompare(a.rec.id)
-  );
+  const recordsById = new Map(ALL_RECORDS.map(it => [it.rec.id, it.rec]));
+  // Fixed-width Beijing timestamps are sortable without browser time zone conversion.
+  const newestFirst = (a, b) => (b.published || "").localeCompare(a.published || "");
+  const BY_DATE = ALL_RECORDS.slice().sort((a, b) => newestFirst(a.rec, b.rec));
 
   const state = {
     type: HOME_TAB, eventId: null, query: "", homePage: 0, searchPage: 0,
-    collapsed: new Set(), hideOld: true, year: "", descending: false, exact: false,
+    collapsed: new Set(), hideOld: true, year: "", fiveOnly: false, sort: "releaseAsc",
   };
 
   const $ = (s) => document.querySelector(s);
@@ -54,7 +53,7 @@
   // ---------- Tabs ----------
   function renderTabs() {
     tabsEl.innerHTML = "";
-    [HOME_TAB].concat(DATA.types, [OP_TAB, FIVE_TAB]).forEach((t) => {
+    [HOME_TAB].concat(DATA.types, [EXCLUSIVE_TAB]).forEach((t) => {
       const b = document.createElement("button");
       const active = t === state.type && !state.query.trim();
       b.className = "tab" + (active ? " active" : "");
@@ -62,14 +61,13 @@
       b.onclick = () => {
         clearTimeout(tSearch);
         state.type = t;
-        state.exact = false;
         state.query = "";
         searchEl.value = "";
-        if (![HOME_TAB, OP_TAB, FIVE_TAB].includes(t)) {
+        if (![HOME_TAB, EXCLUSIVE_TAB].includes(t)) {
           const first = eventsOfType(t)[0];
           state.eventId = first ? first.id : null;
         }
-        const dest = [HOME_TAB, OP_TAB, FIVE_TAB].includes(t) ? t : state.eventId;
+        const dest = [HOME_TAB, EXCLUSIVE_TAB].includes(t) ? t : state.eventId;
         location.hash = encodeURIComponent(dest);
         render();
       };
@@ -161,6 +159,17 @@
     return `<span class="tag mode-other">${esc(mode)}</span>`;
   }
 
+  const isPost = r => /^https?:\/\/(t\.bilibili\.com|(?:www\.)?skland\.com)\//i.test(r.source);
+  function publication(r) {
+    return r.published ? `<time title="北京时间">${isPost(r) ? "发帖" : "发布"}于 ${esc(r.published)}</time>` : "发布时间未知";
+  }
+
+  function videoLink(r) {
+    if (!r?.source) return '<span class="unavailable">暂无原址</span>';
+    const post = isPost(r);
+    return `<a class="source" href="${esc(r.source)}" target="_blank" rel="noopener noreferrer">${post ? "查看原帖" : "观看视频"} ↗</a>`;
+  }
+
   function rowHtml(r) {
     const pplTag =
       r.ppl === 0
@@ -179,8 +188,8 @@
       <div class="ops">${ops}</div>
       <div class="row-meta">
         <div class="author">${esc(r.author || "—")}</div>
-        <div class="date">收录于 ${esc(r.date)}</div>
-        <a class="source" href="${esc(r.source)}" target="_blank" rel="noopener">ArkRec 关卡 ↗</a>
+        <div class="date">${publication(r)}</div>
+        ${videoLink(r)}
       </div>
     </div>`;
   }
@@ -218,7 +227,7 @@
     }
     contentEl.innerHTML =
       `<div class="event-head"><h2>${esc(e.name)}</h2>
-        <span class="meta">${typeLabel(e.type)} · ${e.stages.length} 关卡 · ${e.count} 条现行纪录</span></div>` +
+        <span class="meta">${typeLabel(e.type)} · ${e.stages.length} 关卡 · ${e.count} 条现行纪录 · 北京时间</span></div>` +
       body;
     window.scrollTo(0, 0);
   }
@@ -249,7 +258,7 @@
     </div>`;
     return (
       `<div class="event-head"><h2>${esc(title)}</h2>
-        <span class="meta">${metaPrefix} · 现行 ${current} 条${state.hideOld ? "" : " · 旧纪录仅供查阅"} · 按收录时间倒序</span></div>` +
+        <span class="meta">${metaPrefix} · 现行 ${current} 条${state.hideOld ? "" : " · 旧纪录仅供查阅"} · 按发布时间倒序（北京时间）</span></div>` +
       (total ? pager + slice.map(feedItemHtml).join("") + pager : '<div class="empty">暂无现行纪录</div>')
     );
   }
@@ -270,7 +279,7 @@
 
   function renderSearch() {
     const q = state.query.trim().toLowerCase();
-    const hits = BY_DATE.filter((it) => state.exact ? it.rec.ops.some(o => o.name === state.query) : matchRec(it.rec, it.stage, q));
+    const hits = BY_DATE.filter((it) => matchRec(it.rec, it.stage, q));
     if (!hits.length) {
       contentEl.innerHTML = `<div class="empty">没有找到与“${esc(state.query)}”匹配的记录。</div>`;
       return;
@@ -279,41 +288,35 @@
     window.scrollTo(0, 0);
   }
 
-  // ---------- 干员统计 ----------
-  function renderOperators() {
-    const cards = OPS.map(
-      (o) => `<div class="op-card" data-op="${esc(o.name)}" title="点击查看 ${esc(o.name)} 的全部记录">
-        <div class="op-avatar big">
-          <img class="face" src="${esc(o.avatar)}" alt="${esc(o.name)}" loading="lazy"
-               onerror="this.style.visibility='hidden'">
-          <span class="op-count">${o.count}</span>
-        </div>
-        <div class="op-name"><b>${esc(o.name)}</b></div>
-      </div>`
-    ).join("");
-    contentEl.innerHTML =
-      `<div class="event-head"><h2>干员统计</h2>
-        <span class="meta">共 ${OPS.length} 名干员 · 仅统计现行纪录，已排除悖论模拟 · 点击干员查看其全部记录</span></div>` +
-      `<div class="op-grid">${cards}</div>`;
-    window.scrollTo(0, 0);
-  }
-
-  function renderFive() {
-    const roster = FIVE.filter(o => o.released.startsWith(state.year));
-    if (state.descending) roster.sort((a,b) => b.released.localeCompare(a.released));
+  function renderExclusive() {
+    const roster = ROSTER.filter(o => o.released.startsWith(state.year) && (!state.fiveOnly || o.star === 5));
+    // Stable sort retains the original release order on ties, including zero.
+    const orders = {
+      releaseAsc: ["实装时间 ↑ 从早到晚", (a,b) => a.released.localeCompare(b.released)],
+      releaseDesc: ["实装时间 ↓ 从晚到早", (a,b) => b.released.localeCompare(a.released)],
+      countDesc: ["纪录数 ↓ 从多到少", (a,b) => b.count - a.count],
+      countAsc: ["纪录数 ↑ 从少到多", (a,b) => a.count - b.count],
+    };
+    roster.sort(orders[state.sort][1]);
+    const options = Object.entries(orders).map(([id, [label]]) =>
+      `<option value="${id}" ${state.sort === id ? "selected" : ""}>${label}</option>`).join("");
     const filters = ["", ...YEARS].map(y =>
       `<button data-year="${y}" aria-pressed="${state.year === y}">${y || "全部"}</button>`).join("");
     const tiles = roster.map(o => {
-      const label = esc(`${o.name} · ${o.released} 实装 · ${o.count} 条独享纪录`);
-      return `<button class="portrait" data-five="${esc(o.name)}" title="${label}" aria-label="${label}">
+      const label = esc(`${o.name} · ${o.star} 星 · ${o.released} 实装 · ${o.count} 条独享纪录`);
+      return `<button class="portrait" data-operator="${esc(o.name)}" title="${label}" aria-label="${label}">
         <img src="${esc(o.avatar)}" alt="${esc(o.name)}" loading="lazy">
         <span>${o.count}</span>
       </button>`;
     }).join("");
-    contentEl.innerHTML = `<section class="five">
-      <div class="event-head"><h2>五星独享纪录</h2><span class="meta">${roster.length} 名干员 · 突袭等效普通只计一次 · 不含旧纪录和悖论模拟</span></div>
+    contentEl.innerHTML = `<section class="exclusive">
+      <div class="event-head"><h2>独享纪录</h2><span class="meta">${roster.length} 名干员 · 突袭等效普通只计一次 · 不含旧纪录和悖论模拟</span></div>
       <div class="filters"><div class="years" role="group" aria-label="实装年份">${filters}</div>
-        <button data-sort>实装时间 ${state.descending ? "↓ 从晚到早" : "↑ 从早到晚"}</button></div>
+        <div class="roster-controls">
+          <label class="toggle"><input type="checkbox" id="fiveOnly" role="switch" ${state.fiveOnly ? "checked" : ""}>仅看五星</label>
+          <select id="sortOrder" aria-label="排序方式">${options}</select>
+        </div>
+      </div>
       <div class="portraits">${tiles}</div>
       <p class="footnote">数据来自 <a href="https://wiki.arkrec.com/exclusive-records" target="_blank" rel="noopener">ArkRec 独享纪录 ↗</a> · 更新于 ${esc(DATA.generatedAt.slice(0,10))} · 头像来自 PRTS</p>
     </section>`;
@@ -321,24 +324,25 @@
   }
 
   function showExclusive(name) {
-    const o = FIVE.find(item => item.name === name);
+    const o = ROSTER.find(item => item.name === name);
     const dialog = $("#details");
     $("#detailName").textContent = o.name;
-    $("#detailInfo").textContent = `${o.released} 实装 · ${o.count} 条独享纪录`;
-    $("#detailList").innerHTML = o.hits.map(hit =>
-      `<a href="${esc(hit.source)}" target="_blank" rel="noopener">
-        <span>${esc(hit.episode)} · ${esc(hit.stage)} ${esc(hit.title)}</span>
-        ${modeTag(hit.mode)}<span>↗</span></a>`
-    ).join("") || '<div class="empty">暂无独享纪录</div>';
+    $("#detailInfo").textContent = `${o.released} 实装 · ${o.count} 条独享纪录 · 北京时间`;
+    $("#detailList").innerHTML = o.hits.map(hit => {
+      const records = hit.recordIds.map(id => recordsById.get(id)).filter(Boolean).sort(newestFirst);
+      const links = records.map(r => `<div class="detail-source"><span>${esc(r.author)}<br>${publication(r)}</span>${videoLink(r)}</div>`).join("");
+      return `<section class="detail-hit"><div class="detail-stage"><b>${esc(hit.episode)} · ${esc(hit.stage)} ${esc(hit.title)}</b>
+        ${modeTag(hit.mode)}</div>${links || '<span class="unavailable">暂无原址</span>'}</section>`;
+    }).join("") || '<div class="empty">暂无独享纪录</div>';
     dialog.showModal();
     $("#detailList").scrollTop = 0;
   }
 
   function render() {
     renderTabs();
-    const noSidebar = state.query.trim() || [HOME_TAB, OP_TAB, FIVE_TAB].includes(state.type);
+    const noSidebar = state.query.trim() || [HOME_TAB, EXCLUSIVE_TAB].includes(state.type);
     layoutEl.classList.toggle("no-side", !!noSidebar);
-    toggle.parentElement.hidden = !state.query.trim() && [OP_TAB, FIVE_TAB].includes(state.type);
+    toggle.parentElement.hidden = !state.query.trim() && [EXCLUSIVE_TAB].includes(state.type);
     if (noSidebar) sideEl.classList.remove("open");
     if (state.query.trim()) {
       sideEl.innerHTML = "";
@@ -350,14 +354,9 @@
       renderHome();
       return;
     }
-    if (state.type === FIVE_TAB) {
+    if (state.type === EXCLUSIVE_TAB) {
       sideEl.innerHTML = "";
-      renderFive();
-      return;
-    }
-    if (state.type === OP_TAB) {
-      sideEl.innerHTML = "";
-      renderOperators();
+      renderExclusive();
       return;
     }
     if (!state.eventId || !byId[state.eventId] || byId[state.eventId].type !== state.type) {
@@ -380,7 +379,6 @@
     clearTimeout(tSearch);
     const v = e.target.value;
     tSearch = setTimeout(() => {
-      state.exact = false;
       state.query = v;
       state.searchPage = 0;
       render();
@@ -388,15 +386,21 @@
   });
   $("#menuToggle").onclick = () => sideEl.classList.toggle("open");
 
-  // delegated clicks: pager buttons, operator cards, feed context -> event
+  contentEl.addEventListener("change", ev => {
+    if (ev.target.id === "fiveOnly") state.fiveOnly = ev.target.checked;
+    else if (ev.target.id === "sortOrder") state.sort = ev.target.value;
+    else return;
+    renderExclusive();
+    document.getElementById(ev.target.id).focus({preventScroll:true});
+  });
+
   contentEl.addEventListener("click", (ev) => {
-    const tile = ev.target.closest("[data-five]");
-    if (tile) return showExclusive(tile.dataset.five);
-    const filter = ev.target.closest("[data-year], [data-sort]");
+    const tile = ev.target.closest("[data-operator]");
+    if (tile) return showExclusive(tile.dataset.operator);
+    const filter = ev.target.closest("[data-year]");
     if (filter) {
-      if (filter.hasAttribute("data-year")) state.year = filter.dataset.year;
-      else state.descending = !state.descending;
-      renderFive();
+      state.year = filter.dataset.year;
+      renderExclusive();
       return;
     }
     const pg = ev.target.closest(".pg-btn");
@@ -404,15 +408,6 @@
       const p = +pg.dataset.pg;
       if (state.query.trim()) state.searchPage = p;
       else state.homePage = p;
-      render();
-      return;
-    }
-    const card = ev.target.closest(".op-card");
-    if (card && card.dataset.op) {
-      state.exact = true;
-      state.query = card.dataset.op;
-      searchEl.value = card.dataset.op;
-      state.searchPage = 0;
       render();
       return;
     }
@@ -428,15 +423,15 @@
   });
 
   function applyHash() {
-    const id = decodeURIComponent((location.hash || "").slice(1));
-    state.exact = false;
+    const hash = decodeURIComponent((location.hash || "").slice(1));
+    const id = ["五星独享", "干员统计"].includes(hash) ? EXCLUSIVE_TAB : hash;
     if (id.startsWith("q=")) {
       state.query = id.slice(2);
       searchEl.value = state.query;
       state.searchPage = 0;
       return true;
     }
-    if ([HOME_TAB, OP_TAB, FIVE_TAB].includes(id)) {
+    if ([HOME_TAB, EXCLUSIVE_TAB].includes(id)) {
       state.type = id;
       state.query = "";
       searchEl.value = "";

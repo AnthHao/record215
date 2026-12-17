@@ -1,0 +1,109 @@
+"""Collect public ArkRec '跳转原址' links. Match publication times and URLs to record IDs."""
+import json
+from datetime import datetime, timedelta, timezone
+import re
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+CACHE = Path(__file__).with_name("videos.json")
+ALLOWED = {"bilibili.com", "b23.tv", "youtube.com", "youtu.be", "skland.com"}
+
+
+def valid_link(url):
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        return (parsed.scheme in {"https", "http"} and not parsed.username
+                and any(host == h or host.endswith("." + h) for h in ALLOWED))
+    except ValueError:
+        return False
+
+
+def load_links():
+    return json.loads(CACHE.read_text("utf8")) if CACHE.exists() else {}
+
+
+def match_cards(rows, cards, links):
+    """Only join an ordered slice after checking the author, stage and difficulty."""
+    if len(rows) != len(cards):
+        raise ValueError("ArkRec page length changed, refresh the snapshot")
+    checked = {}
+    for r, (title, author, url, stamp, sandbox) in zip(rows, cards):
+        text = " ".join(title.split())
+        name = " ".join((r["operation"] + " " + r["cn_name"]).split())
+        suffix = text[len(name):].strip()
+        if (not text.startswith(name) or author.strip() != r["raider"].strip()
+                or (r["operationType"] == "normal" and suffix)
+                or (r["operationType"] == "challenge" and suffix not in ("突袭", "磨难险地", "恢宏试炼"))):
+            raise ValueError(f"Card mismatch at {r['_id']}: {title} / {author}")
+        if valid_link(url):
+            try:
+                date = datetime.strptime(stamp.strip(), "%Y/%m/%d %H:%M:%S")
+                published = date.replace(tzinfo=timezone(timedelta(hours=8))).isoformat()
+            except ValueError:
+                published = None
+            checked[r["_id"]] = dict(url=url, sandbox=sandbox, published=published)
+    links.update(checked)
+
+
+def save_links(links):
+    tmp = CACHE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(links, ensure_ascii=False, indent=1), "utf8")
+    tmp.replace(CACHE)
+
+
+def sync_videos(snapshot):
+    """Read the same public cards as the visitor. Never use credentials or cookies from a user profile."""
+    rows = sorted(snapshot["current"] + snapshot["old"], key=lambda r: r["_id"], reverse=True)
+    links = load_links()
+    def missing(r):
+        cached = links.get(r["_id"], {})
+        return not valid_link(r.get("url") or cached.get("url")) or not (
+            r.get("date_published") or "published" in cached)
+
+    if not any(map(missing, rows)):
+        return
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=False)
+        try:
+            page = browser.new_page(locale="zh-CN", timezone_id="Asia/Shanghai", viewport={"width": 1440, "height": 900})
+            page.goto("https://wiki.arkrec.com/category/" + quote(snapshot["category"]),
+                      wait_until="domcontentloaded")
+            articles = page.get_by_role("article")
+            def button(label):
+                return page.get_by_role("button", name=label, exact=True)
+
+            def collect(expected):
+                offset = 0
+                while True:
+                    articles.first.wait_for(timeout=90000)
+                    articles.first.locator('a[href^="http"]').filter(has_text="跳转原址").wait_for(timeout=30000)
+                    cards = articles.evaluate_all("""els => els.map(e=>[
+                      e.querySelector("button").textContent, e.querySelector("p").textContent,
+                      Array.from(e.querySelectorAll("a")).find(a=>a.textContent.includes("跳转原址"))?.getAttribute("href"),
+                      e.querySelectorAll("p")[1]?.textContent || "", e.innerText.includes("沙盘推演")
+                    ])""")
+                    match_cards(expected[offset:offset + len(cards)], cards, links)
+                    save_links(links)
+                    offset += len(cards)
+                    print("ArkRec videos:", len(links), flush=True)
+                    if not any(map(missing, expected[offset:])) or not button("下一页").count() or not button("下一页").is_enabled():
+                        return
+                    page.wait_for_timeout(2300)
+                    button("下一页").click()
+                    page.wait_for_timeout(350)
+
+            collect(rows)
+            # The category view stops at 2080. Use the site's stage filter for older entries.
+            for code in dict.fromkeys(r["operation"] for r in rows if missing(r)):
+                expected = [r for r in rows if any(code.casefold() in r[k].casefold()
+                            for k in ("operation", "cn_name"))]
+                page.get_by_role("combobox", name="关卡名称").fill(re.escape(code).replace(r"\-", "-"))
+                button("提交搜索").click()
+                page.wait_for_timeout(2300)
+                collect(expected)
+        finally:
+            browser.close()

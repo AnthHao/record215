@@ -146,7 +146,7 @@ html, body {
 /* ---------- Record row ---------- */
 .row {
   display: grid;
-  grid-template-columns: 96px 1fr 150px;
+  grid-template-columns: 96px 1fr 205px;
   gap: 14px; align-items: center;
   background: var(--bg-row); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 12px 16px; margin-bottom: 9px;
@@ -167,26 +167,6 @@ html, body {
 .tag.variant { background: rgba(255,182,72,.16); color: #ffc35c; font-weight: 600; }
 
 .ops-note { color: var(--text-dim); font-size: 13px; align-self: center; }
-
-/* ---------- 干员统计 grid ---------- */
-.op-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
-  gap: 18px 8px; margin-top: 12px;
-}
-.op-card { text-align: center; }
-.op-avatar.big { width: 62px; height: 62px; margin: 0 auto; border-radius: 14px; }
-.op-avatar.big img.face { border-radius: 14px; }
-.op-count {
-  position: absolute; right: -7px; top: -7px;
-  min-width: 21px; height: 21px; padding: 0 5px;
-  display: grid; place-items: center;
-  font-size: 12px; font-weight: 800; color: #0b0e12;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border-radius: 999px; border: 1.5px solid #0c0f13;
-}
-.op-card .op-name { margin-top: 7px; font-size: 12px; }
-.op-card { cursor: pointer; transition: transform .12s; }
-.op-card:hover { transform: translateY(-3px); }
 
 /* ---------- Feed (首页 / 搜索) ---------- */
 .feed-item { margin-bottom: 12px; }
@@ -329,7 +309,7 @@ html, body {
   .row { padding: 12px; }
 }
 
-/* Five-star roster */
+/* Exclusive roster */
 @font-face {
   font-family: "RecordDigits";
   src: local("无界黑"), local("Unbounded Sans"), local("Unbounded Sans Regular"), local("UnboundedSans-Regular");
@@ -372,11 +352,18 @@ html, body {
 #details form { float: right; }
 #details button { font-size: 22px; padding: 0 9px; }
 #detailList { max-height: 60vh; overflow-y: auto; }
-#detailList a {
-  display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center;
-  border-top: 1px solid var(--border); text-decoration: none; color: inherit; font-size: 14px; padding: 12px 4px;
+.roster-controls, .detail-stage, .detail-source {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
-#detailList a:hover { color: var(--accent); }
+.roster-controls { flex-wrap: wrap; }
+#sortOrder {
+  background: var(--bg-elev); color: var(--text); font: inherit; font-size: 13px;
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; cursor: pointer;
+}
+.detail-hit { border-top: 1px solid var(--border); padding: 13px 4px; font-size: 14px; }
+.detail-stage .tag, .detail-source .source { flex: none; }
+.detail-source, .unavailable { font-size: 13px; color: var(--text-dim); margin-top: 8px; overflow-wrap: anywhere; }
+.detail-source .source { margin-top: 0; }
 @media (max-width: 640px) {
   .filters button { padding: 6px 10px; font-size: 12px; }
   .years { display: grid; grid-template-columns: repeat(5,1fr); width: 100%; }

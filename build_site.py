@@ -3,12 +3,13 @@ import argparse
 import hashlib
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from arkrec.crawl import CATEGORY, CN, SNAPSHOT, refresh
+from arkrec.videos import load_links, sync_videos, valid_link
 
 SITE = Path(__file__).resolve().parent
 TYPES = ["主线", "SS", "故事集", "其他"]
@@ -34,10 +35,6 @@ def stage_key(r):
     return r["story"], r["episode"], r["operation"], r["cn_name"]
 
 
-def stage_url(r):
-    return "https://wiki.arkrec.com/operation/" + quote(r["operation"] + "+" + r["cn_name"], safe="")
-
-
 def operator(o):
     name = o["name"]
     skill = o.get("skillStr") or ""
@@ -47,13 +44,18 @@ def operator(o):
     return entry
 
 
-def record(r, old):
+def record(r, old, video):
+    url = r.get("url") or video.get("url")
     team = [operator(o) for o in r["team"] if o["name"] != "无需干员"]
-    # The public API omits publication dates. ObjectId embeds creation time in UTC.
-    added = datetime.fromtimestamp(int(r["_id"][:8], 16), CN)
+    stamp = r.get("date_published") or video.get("published")
+    published = None
+    if stamp:
+        dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            published = dt.astimezone(CN).strftime("%Y-%m-%d %H:%M:%S")
     mode = r["operationType"]
     return dict(id=r["_id"], old=old, mode=MODES.get(mode, mode), ops=team, ppl=len(team),
-                author=r["raider"], date=added.strftime("%Y/%m/%d"), source=stage_url(r))
+                author=r["raider"], published=published, source=url if valid_link(url) else None)
 
 
 def chapter(i):
@@ -79,8 +81,8 @@ def build(snapshot):
     if snapshot["category"] != CATEGORY:
         raise ValueError("Wrong ArkRec category")
     groups = defaultdict(list)
-    counts = Counter()
-    normal_teams = defaultdict(set)
+    links = load_links()
+    appearances = defaultdict(list)
     # ArkRec sometimes moves an episode to another menu or corrects a title.
     # Only resolve an old label when the episode/code pair is unambiguous.
     by_code = defaultdict(list)
@@ -100,13 +102,13 @@ def build(snapshot):
             if r["story"] == EXCLUDED:
                 continue
             r = canonical(r)
-            obj = record(r, kind == "old")
+            video = links.get(r["_id"], {})
+            obj = record(r, kind == "old", video)
             groups[stage_key(r)].append(obj)
             if not obj["old"]:
-                names = {o["name"] for o in obj["ops"]}
-                counts.update(names)
-                if r["operationType"] == "normal":
-                    normal_teams[stage_key(r)].update(names)
+                mode = "sandbox" if video.get("sandbox") or r.get("sixStarRune") else r["operationType"]
+                for name in {o["name"] for o in obj["ops"]}:
+                    appearances[stage_key(r), name, mode].append(obj["id"])
 
     events = {}
     def add(key, typ, name, parent=None, sub=None):
@@ -115,7 +117,8 @@ def build(snapshot):
         event = events.setdefault(eid, dict(id=eid, type=typ, name=name, parent=parent,
                                              stages=[], count=0, prefix=op.split("-")[0]))
         rows = groups.pop(key, [])
-        rows.sort(key=lambda r: (r["mode"] != "普通", r["mode"], r["old"], r["id"]))
+        rows.sort(key=lambda r: r["published"] or "", reverse=True)
+        rows.sort(key=lambda r: (r["mode"] != "普通", r["mode"], r["old"]))
         event["count"] += sum(not r["old"] for r in rows)
         event["stages"].append(dict(name=op, title=cn, sub=sub, records=rows))
 
@@ -135,7 +138,6 @@ def build(snapshot):
     for key in list(groups):
         add(key, "其他", key[1], key[0])
     ordered = sorted(events.values(), key=lambda e: (TYPES.index(e["type"]), e["id"] != "绝境作战"))
-    stats = [dict(name=n, count=c, avatar=avatar(n)) for n,c in sorted(counts.items(),key=lambda x:(-x[1],x[0]))]
 
     # A challenge clear can also qualify as normal. Only count both when
     # this operator has an independent current normal clear on that stage.
@@ -145,35 +147,43 @@ def build(snapshot):
             if st["story"] == EXCLUDED:
                 continue
             st = canonical(st)
+            stage, name = stage_key(st), op["name"]
             for mode in st["modes"]:
-                if (mode == "normal" and "challenge" in st["modes"]
-                        and op["name"] not in normal_teams[stage_key(st)]):
+                ids = appearances[stage, name, mode]
+                if mode == "normal" and "challenge" in st["modes"] and not ids:
                     continue
-                key = (*stage_key(st), mode)
-                exclusive[op["name"]][key] = dict(stage=st["operation"], title=st["cn_name"],
-                    episode=st["episode"], mode=MODES.get(mode, mode), source=stage_url(st))
+                # A sandbox clear can also be the only challenge clear.
+                if not ids and mode in ("challenge", "sandbox"):
+                    alternate = "sandbox" if mode == "challenge" else "challenge"
+                    ids = appearances[stage, name, alternate]
+                exclusive[name][stage, mode] = dict(stage=st["operation"], title=st["cn_name"],
+                    episode=st["episode"], mode=MODES.get(mode, mode), recordIds=ids)
     roster = []
     for op in snapshot["operators"]:
-        if op["star"] != 5:
+        if not 1 <= op["star"] <= 5:
             continue
         name = op["name1"]
         release = datetime.fromisoformat(op["implDate"].replace("Z", "+00:00")).astimezone(CN)
         hits = list(exclusive[name].values())
-        roster.append(dict(name=name, avatar=avatar(name), released=release.date().isoformat(),
+        roster.append(dict(name=name, star=op["star"], avatar=avatar(name), released=release.date().isoformat(),
                            index=op["index"], count=len(hits), hits=hits))
     roster.sort(key=lambda o: (o["released"], o["index"], o["name"]))
     return dict(generatedAt=snapshot["updated"], category=CATEGORY, types=TYPES, events=ordered,
-                operatorStats=stats, fiveStars=roster)
+                roster=roster)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--offline", action="store_true")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--offline", action="store_true")
+    source.add_argument("--videos", action="store_true", help="Update video links for the last snapshot")
     args = parser.parse_args()
-    raw = json.loads(SNAPSHOT.read_text(encoding="utf8")) if args.offline else refresh()
+    raw = json.loads(SNAPSHOT.read_text(encoding="utf8")) if args.offline or args.videos else refresh()
+    if not args.offline:
+        sync_videos(raw)
     result = build(raw)
     target = SITE / "data.js"
     tmp = target.with_suffix(".tmp")
     tmp.write_text("window.DATA = " + json.dumps(result, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf8")
     tmp.replace(target)
-    print("current:", sum(e["count"] for e in result["events"]), "five stars:", len(result["fiveStars"]))
+    print("current:", sum(e["count"] for e in result["events"]), "operators:", len(result["roster"]))
