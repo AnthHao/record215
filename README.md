@@ -1,6 +1,6 @@
 # 明日方舟 · 精二1级五星队
 
-双击 `index.html` 打开网站。点击「独享纪录」或访问 `index.html#独享纪录`，按国服实装年份筛选一至五星干员，也可以打开「仅看五星」。支持按实装时间或纪录数升降序排列。纪录数相同（包括零条）时，实装较早者在前。同日按 ArkRec 干员编号排列。点击头像查看对应的作者和视频。
+打开[线上网站](https://anthhao.github.io/record215/)或在本地构建后双击 `index.html`。点击「独享纪录」可按国服实装年份筛选一至五星干员，也可以打开「仅看五星」。支持按实装时间或纪录数升降序排列。纪录数相同（包括零条）时，实装较早者在前。同日按 ArkRec 干员编号排列。点击头像查看对应的作者和视频。
 
 ## 统计口径
 
@@ -24,3 +24,17 @@ python build_site.py
 
 - `python build_site.py --videos` 使用上次的纪录快照补充缺少的链接并生成页面。
 - `python build_site.py --offline` 使用本地 `arkrec/snapshot.json` 和 `arkrec/videos.json` 重建，不联网。
+
+## GitHub Pages
+
+Pages 的发布来源设为 GitHub Actions。每次推送到 `main` 或在 Actions 手动运行 `Deploy record215`，工作流都会读取 `site-data` 预发布版的公开附件 `site.json`。校验成功后只发布 `index.html`、`styles.css`、`app.js` 和生成的 `data.js`。线上头像直接从 PRTS 加载。Git 不跟踪部署数据、抓取缓存或头像。
+
+推送代码会复用最近一次导出的数据。ArkRec 有时需要浏览器验证，因此更新纪录时请先在本地运行 `python build_site.py`，核对结果后使用已登录的 GitHub CLI 执行以下命令。
+
+```powershell
+python build_site.py --offline --pages
+gh release upload site-data arkrec/site.json --clobber
+gh workflow run pages.yml --ref main
+```
+
+只有导出成功后才上传，只有上传成功后才触发部署。工作流校验失败时，线上继续显示上一版。

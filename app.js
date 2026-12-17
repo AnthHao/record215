@@ -1,7 +1,9 @@
 (function () {
   "use strict";
   if (!window.DATA?.roster) {
-    document.getElementById("content").textContent = "请先在项目根目录运行 python build_site.py 生成数据，然后刷新页面。";
+    document.getElementById("content").textContent = location.protocol === "file:"
+      ? "请先在项目根目录运行 python build_site.py 生成数据，然后刷新页面。"
+      : "纪录数据暂时无法加载，请稍后刷新页面。";
     return;
   }
   const DATA = window.DATA;

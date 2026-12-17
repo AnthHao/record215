@@ -12,6 +12,7 @@ from arkrec.crawl import CATEGORY, CN, SNAPSHOT, refresh
 from arkrec.videos import load_links, sync_videos, valid_link
 
 SITE = Path(__file__).resolve().parent
+LOCAL_AVATARS = SITE / "avatars"
 TYPES = ["主线", "SS", "故事集", "其他"]
 MODES = {"normal": "普通", "challenge": "突袭", "sandbox": "沙盘"}
 EARLY_MINI = {"战地秘闻", "洪炉示岁", "午间逸话", "乌萨斯的孩子们", "踏寻往昔之风", "此地之外"}
@@ -21,7 +22,7 @@ EXCLUDED = "悖论模拟"
 
 def media(filename):
     filename = filename.replace("（", "(").replace("）", ")")
-    if filename.startswith("头像_") and (SITE / "avatars" / filename).is_file():
+    if filename.startswith("头像_") and LOCAL_AVATARS and (LOCAL_AVATARS / filename).is_file():
         return "avatars/" + quote(filename)
     h = hashlib.md5(filename.encode()).hexdigest()
     return f"https://media.prts.wiki/{h[0]}/{h[:2]}/" + quote(filename)
@@ -177,13 +178,17 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--offline", action="store_true")
     source.add_argument("--videos", action="store_true", help="Update video links for the last snapshot")
+    parser.add_argument("--pages", action="store_true", help="Export public JSON with remote PRTS images")
     args = parser.parse_args()
+    if args.pages:
+        LOCAL_AVATARS = None
     raw = json.loads(SNAPSHOT.read_text(encoding="utf8")) if args.offline or args.videos else refresh()
     if not args.offline:
         sync_videos(raw)
     result = build(raw)
-    target = SITE / "data.js"
+    target = SNAPSHOT.with_name("site.json") if args.pages else SITE / "data.js"
     tmp = target.with_suffix(".tmp")
-    tmp.write_text("window.DATA = " + json.dumps(result, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf8")
+    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    tmp.write_text(payload if args.pages else "window.DATA = " + payload + ";\n", encoding="utf8")
     tmp.replace(target)
     print("current:", sum(e["count"] for e in result["events"]), "operators:", len(result["roster"]))
