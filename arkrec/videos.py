@@ -7,6 +7,32 @@ from urllib.parse import quote, urlsplit
 
 CACHE = Path(__file__).with_name("videos.json")
 ALLOWED = {"bilibili.com", "b23.tv", "youtube.com", "youtu.be", "skland.com"}
+SERVERS = {"CN", "EN", "JP", "TW", "KR"}
+
+
+def player_fields(space, face, server):
+    """Only keep public Bilibili profile IDs and face CDN URLs shown by ArkRec."""
+    result = {}
+    uid = re.fullmatch(r"https?://space\.bilibili\.com/([1-9]\d*)/?(?:[?#].*)?", space or "")
+    if uid:
+        result["uid"] = uid[1]
+    if re.fullmatch(r"https://i\d+\.hdslb\.com/bfs/face/[\w.@-]+", face or ""):
+        result["face"] = face
+    if server in SERVERS:
+        result["server"] = server
+    return result
+
+
+def read_cards(articles):
+    return articles.evaluate_all(r"""els => els.map(e => [
+      e.querySelector("button").textContent, e.querySelector("p").textContent,
+      Array.from(e.querySelectorAll("a")).find(a=>a.textContent.includes("跳转原址"))?.getAttribute("href"),
+      e.querySelectorAll("p")[1]?.textContent || "",
+      !!e.querySelector('img[alt="沙盘推演"]') || e.innerText.includes("沙盘推演"),
+      e.querySelector('a[href*="space.bilibili.com/"]')?.href,
+      e.querySelector('img[src*="hdslb.com/bfs/face/"]')?.src,
+      e.innerText.split(/\n/).map(s=>s.trim()).find(s=>/^(CN|EN|TW|JP|KR)$/.test(s))
+    ])""")
 
 
 def valid_link(url):
@@ -30,7 +56,7 @@ def match_cards(rows, cards, links):
     if len(rows) != len(cards):
         raise ValueError("ArkRec page length changed, refresh the snapshot")
     checked = {}
-    for r, (title, author, url, stamp, sandbox) in zip(rows, cards):
+    for r, (title, author, url, stamp, sandbox, *profile) in zip(rows, cards):
         text = " ".join(title.split())
         name = " ".join((r["operation"] + " " + r["cn_name"]).split())
         suffix = text[len(name):].strip()
@@ -45,6 +71,8 @@ def match_cards(rows, cards, links):
             except ValueError:
                 published = None
             checked[r["_id"]] = dict(url=url, sandbox=sandbox, published=published)
+            if profile:
+                checked[r["_id"]].update(player_fields(*profile))
     links.update(checked)
 
 
@@ -83,17 +111,13 @@ def sync_videos(snapshot, *, channel=None, refresh_first=False):
                 while True:
                     articles.first.wait_for(timeout=90000)
                     articles.first.get_by_role("link", name="跳转原址").wait_for(timeout=30000)
-                    cards = articles.evaluate_all("""els => els.map(e=>[
-                      e.querySelector("button").textContent, e.querySelector("p").textContent,
-                      Array.from(e.querySelectorAll("a")).find(a=>a.textContent.includes("跳转原址"))?.getAttribute("href"),
-                      e.querySelectorAll("p")[1]?.textContent || "",
-                      !!e.querySelector('img[alt="沙盘推演"]') || e.innerText.includes("沙盘推演")
-                    ])""")
+                    cards = read_cards(articles)
                     checked = {}
                     match_cards(expected[offset:offset + len(cards)], cards, checked)
                     if len(checked) != len(cards) or not all(v["published"] for v in checked.values()):
                         raise ValueError("ArkRec cards lack video URLs or publication times")
-                    links.update(checked)
+                    for rid, card in checked.items():
+                        links[rid] = {**links.get(rid, {}), **card}
                     save_links(links)
                     offset += len(cards)
                     print("Verified cards:", len(checked), "cached:", len(links), flush=True)
@@ -104,6 +128,11 @@ def sync_videos(snapshot, *, channel=None, refresh_first=False):
                     page.wait_for_timeout(350)
 
             collect(rows)
+            if refresh_first and any("server" not in links.get(r["_id"], {}) for r in rows
+                                     if r["story"] != "悖论模拟"):
+                from arkrec.players import backfill
+                backfill(page, rows, snapshot["current"], links)
+                save_links(links)
             # The category view stops at 2080. Use the site's stage filter for older entries.
             for code in dict.fromkeys(r["operation"] for r in rows if missing(r)):
                 expected = [r for r in rows if any(code.casefold() in r[k].casefold()

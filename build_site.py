@@ -61,6 +61,8 @@ def record(r, old, video):
                   author=r["raider"], published=published, source=url if valid_link(url) else None)
     if video.get("sandbox") or r.get("sixStarRune"):
         result["sandbox"] = True
+    if video.get("server"):
+        result["server"] = video["server"]
     return result
 
 
@@ -178,8 +180,18 @@ def build(snapshot, links=None):
         roster.append(dict(name=name, star=op["star"], avatar=avatar(name), released=release.date().isoformat(),
                            index=op["index"], count=len(hits), hits=hits))
     roster.sort(key=lambda o: (o["released"], o["index"], o["name"]))
+    players = {}
+    for r in sorted(snapshot["current"] + snapshot["old"], key=lambda r: r["_id"], reverse=True):
+        if r["story"] == EXCLUDED:
+            continue
+        video = links.get(r["_id"], {})
+        player = players.setdefault(r["raider"], {})
+        if video.get("uid") and "uid" not in player:
+            player["uid"] = video["uid"]
+        if video.get("face") and "face" not in player and player.get("uid") == video.get("uid"):
+            player["face"] = video["face"]
     return dict(generatedAt=snapshot["updated"], category=CATEGORY, types=TYPES, events=ordered,
-                roster=roster)
+                roster=roster, players=players)
 
 
 if __name__ == "__main__":

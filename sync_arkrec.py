@@ -46,6 +46,9 @@ def restore(previous, menu):
                 stamp = datetime.fromisoformat(r["published"]).replace(tzinfo=CN)
                 links[rid] = dict(url=r["source"], published=stamp.isoformat(),
                                   sandbox=r.get("sandbox", rid in sandbox if "episode" not in st else False))
+                if r.get("server"):
+                    links[rid]["server"] = r["server"]
+                links[rid].update(previous.get("players", {}).get(r["author"], {}))
     return rows, links
 
 
