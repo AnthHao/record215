@@ -47,7 +47,9 @@ def operator(o):
 
 def record(r, old, video):
     url = r.get("url") or video.get("url")
-    team = [operator(o) for o in r["team"] if o["name"] != "无需干员"]
+    team = r.get("saved_ops")
+    if team is None:
+        team = [operator(o) for o in r["team"] if o["name"] != "无需干员"]
     stamp = r.get("date_published") or video.get("published")
     published = None
     if stamp:
@@ -55,8 +57,11 @@ def record(r, old, video):
         if dt.tzinfo is not None:
             published = dt.astimezone(CN).strftime("%Y-%m-%d %H:%M:%S")
     mode = r["operationType"]
-    return dict(id=r["_id"], old=old, mode=MODES.get(mode, mode), ops=team, ppl=len(team),
-                author=r["raider"], published=published, source=url if valid_link(url) else None)
+    result = dict(id=r["_id"], old=old, mode=MODES.get(mode, mode), ops=team, ppl=len(team),
+                  author=r["raider"], published=published, source=url if valid_link(url) else None)
+    if video.get("sandbox") or r.get("sixStarRune"):
+        result["sandbox"] = True
+    return result
 
 
 def chapter(i):
@@ -78,11 +83,12 @@ def classify(story, ep):
     return "故事集" if mini else "SS", name, None
 
 
-def build(snapshot):
+def build(snapshot, links=None):
     if snapshot["category"] != CATEGORY:
         raise ValueError("Wrong ArkRec category")
     groups = defaultdict(list)
-    links = load_links()
+    if links is None:
+        links = load_links()
     appearances = defaultdict(list)
     # ArkRec sometimes moves an episode to another menu or corrects a title.
     # Only resolve an old label when the episode/code pair is unambiguous.
@@ -121,7 +127,10 @@ def build(snapshot):
         rows.sort(key=lambda r: r["published"] or "", reverse=True)
         rows.sort(key=lambda r: (r["mode"] != "普通", r["mode"], r["old"]))
         event["count"] += sum(not r["old"] for r in rows)
-        event["stages"].append(dict(name=op, title=cn, sub=sub, records=rows))
+        stage = dict(name=op, title=cn, sub=sub, records=rows)
+        if rows:
+            stage.update(story=story, episode=episode)
+        event["stages"].append(stage)
 
     for branch in snapshot["menu"]:
         story = branch["story"]

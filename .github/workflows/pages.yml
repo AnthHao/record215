@@ -3,7 +3,14 @@ name: Deploy record215
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 0 * * *'  # 08:00 Asia/Shanghai
   workflow_dispatch:
+    inputs:
+      refresh:
+        description: "从 ArkRec 同步最新纪录"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +23,9 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      changed: ${{ steps.pull.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,15 +33,60 @@ jobs:
       - name: Download the public ArkRec export
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download site-data --pattern site.json --dir arkrec
+        run: |
+          gh release download site-data --pattern 'site*.json' --dir arkrec
+          if [ ! -f arkrec/site.json ]; then
+            cp arkrec/site-backup.json arkrec/site.json
+          fi
+          cp arkrec/site.json arkrec/site-backup.json
+      - name: Install browser client
+        if: github.event_name == 'schedule' || inputs.refresh
+        run: python3 -m pip install requests playwright==1.66.1
+      - name: Sync ArkRec and verify publication times in Chrome
+        id: pull
+        if: github.event_name == 'schedule' || inputs.refresh
+        run: xvfb-run -a python3 -u sync_arkrec.py
       - name: Validate records and prepare the static site
         run: python3 prepare_pages.py
+      - name: Stage validated release data
+        if: steps.pull.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: export
+          path: |
+            arkrec/site.json
+            arkrec/site-backup.json
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'schedule' || steps.pull.outputs.changed == 'true'
         with:
           path: _site
 
-  deploy:
+  save:
     needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: export
+      - name: Back up the previous public export and save the new one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release upload site-data site-backup.json --clobber
+          gh release upload site-data site.json --clobber
+
+  deploy:
+    needs: [build, save]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.save.result == 'success' || needs.save.result == 'skipped') &&
+      (github.event_name != 'schedule' || needs.build.outputs.changed == 'true')
     runs-on: ubuntu-latest
     permissions:
       pages: write

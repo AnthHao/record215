@@ -54,20 +54,22 @@ def save_links(links):
     tmp.replace(CACHE)
 
 
-def sync_videos(snapshot):
+def sync_videos(snapshot, *, channel=None, refresh_first=False):
     """Read the same public cards as the visitor. Never use credentials or cookies from a user profile."""
     rows = sorted(snapshot["current"] + snapshot["old"], key=lambda r: r["_id"], reverse=True)
     links = load_links()
     def missing(r):
+        if r["story"] == "悖论模拟":
+            return False
         cached = links.get(r["_id"], {})
         return not valid_link(r.get("url") or cached.get("url")) or not (
-            r.get("date_published") or "published" in cached)
+            r.get("date_published") or cached.get("published"))
 
-    if not any(map(missing, rows)):
+    if not refresh_first and not any(map(missing, rows)):
         return
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=False)
+        browser = pw.chromium.launch(headless=False, channel=channel)
         try:
             page = browser.new_page(locale="zh-CN", timezone_id="Asia/Shanghai", viewport={"width": 1440, "height": 900})
             page.goto("https://wiki.arkrec.com/category/" + quote(snapshot["category"]),
@@ -80,16 +82,21 @@ def sync_videos(snapshot):
                 offset = 0
                 while True:
                     articles.first.wait_for(timeout=90000)
-                    articles.first.locator('a[href^="http"]').filter(has_text="跳转原址").wait_for(timeout=30000)
+                    articles.first.get_by_role("link", name="跳转原址").wait_for(timeout=30000)
                     cards = articles.evaluate_all("""els => els.map(e=>[
                       e.querySelector("button").textContent, e.querySelector("p").textContent,
                       Array.from(e.querySelectorAll("a")).find(a=>a.textContent.includes("跳转原址"))?.getAttribute("href"),
-                      e.querySelectorAll("p")[1]?.textContent || "", e.innerText.includes("沙盘推演")
+                      e.querySelectorAll("p")[1]?.textContent || "",
+                      !!e.querySelector('img[alt="沙盘推演"]') || e.innerText.includes("沙盘推演")
                     ])""")
-                    match_cards(expected[offset:offset + len(cards)], cards, links)
+                    checked = {}
+                    match_cards(expected[offset:offset + len(cards)], cards, checked)
+                    if len(checked) != len(cards) or not all(v["published"] for v in checked.values()):
+                        raise ValueError("ArkRec cards lack video URLs or publication times")
+                    links.update(checked)
                     save_links(links)
                     offset += len(cards)
-                    print("ArkRec videos:", len(links), flush=True)
+                    print("Verified cards:", len(checked), "cached:", len(links), flush=True)
                     if not any(map(missing, expected[offset:])) or not button("下一页").count() or not button("下一页").is_enabled():
                         return
                     page.wait_for_timeout(2300)

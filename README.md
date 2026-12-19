@@ -27,14 +27,8 @@ python build_site.py
 
 ## GitHub Pages
 
-Pages 的发布来源设为 GitHub Actions。每次推送到 `main` 或在 Actions 手动运行 `Deploy record215`，工作流都会读取 `site-data` 预发布版的公开附件 `site.json`。校验成功后只发布 `index.html`、`styles.css`、`app.js` 和生成的 `data.js`。线上头像直接从 PRTS 加载。Git 不跟踪部署数据、抓取缓存或头像。
+GitHub Actions 每天北京时间 08:00 计划运行 [Deploy record215](https://github.com/AnthHao/record215/actions/workflows/pages.yml)。GitHub 调度可能延迟。进入该工作流，点 Run workflow，勾选「从 ArkRec 同步最新纪录」即可手动更新。普通代码推送和未勾选的手动运行会直接复用最近一次数据。
 
-推送代码会复用最近一次导出的数据。ArkRec 有时需要浏览器验证，因此更新纪录时请先在本地运行 `python build_site.py`，核对结果后使用已登录的 GitHub CLI 执行以下命令。
+云端从 `site-data` 预发布版的公开附件 `site.json` 还原已核验的历史纪录。每次更新会检查最新纪录、旧纪录分组、一页轮换的历史纪录、关卡、干员与独享统计。云端 Chrome 会按北京时间读取 ArkRec 公开卡片，核对最新页及缺失的视频链接和发布时间。数量或顺序有变化时会尝试重新核对现行列表。
 
-```powershell
-python build_site.py --offline --pages
-gh release upload site-data arkrec/site.json --clobber
-gh workflow run pages.yml --ref main
-```
-
-只有导出成功后才上传，只有上传成功后才触发部署。工作流校验失败时，线上继续显示上一版。
+数据校验通过且内容有变化时，工作流先将上一版保存为 `site-backup.json`，再更新 `site.json` 并发布 Pages。ArkRec 要求人工验证或数据不完整时会停止更新，保留线上版本。排查后可重新运行工作流。Git 仅跟踪代码、配置和说明。线上头像直接从 PRTS 加载。
