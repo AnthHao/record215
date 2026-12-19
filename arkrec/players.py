@@ -1,6 +1,31 @@
 """Fill historical player fields from the public 215 cards on first migration."""
 from collections import defaultdict
-from arkrec.videos import match_cards, read_cards
+import time
+import requests
+
+from arkrec.videos import match_cards, player_fields, read_cards
+
+
+def fill_faces(players):
+    """Resolve missing images only by a public Bilibili UID already supplied by ArkRec."""
+    pending = [p for p in players.values() if p.get("uid") and not p.get("face")]
+    with requests.Session() as client:
+        client.headers.update({"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"})
+        for p in pending[:10]:
+            time.sleep(1.5)
+            try:
+                res = client.get("https://api.bilibili.com/x/web-interface/card",
+                                 params={"mid": p["uid"]}, timeout=12)
+                res.raise_for_status()
+                payload = res.json()
+                if payload.get("code") != 0:
+                    break
+                card = payload["data"]["card"]
+                if str(card["mid"]) == p["uid"]:
+                    p.update(player_fields(None, card["face"], None))
+            except (requests.RequestException, ValueError, TypeError, KeyError):
+                print("Bilibili avatars unavailable. Keeping existing player profiles.")
+                break
 
 
 def backfill(page, rows, current, links):

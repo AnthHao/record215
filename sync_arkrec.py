@@ -11,6 +11,7 @@ import requests
 
 import build_site
 from arkrec.crawl import CATEGORY, CN, fetch, records
+from arkrec.players import fill_faces
 from arkrec.videos import load_links, save_links, sync_videos
 
 EXPORT = Path("arkrec/site.json")
@@ -117,6 +118,7 @@ def refresh(previous):
     sync_videos(snapshot, channel="chrome", refresh_first=True)
     build_site.LOCAL_AVATARS = None
     data = build_site.build(snapshot, links=load_links())
+    fill_faces(data["players"])
     expected = {r["_id"] for r in rows if r["story"] != build_site.EXCLUDED}
     actual = {r["id"] for e in data["events"] for st in e["stages"] for r in st["records"]}
     if actual != expected:

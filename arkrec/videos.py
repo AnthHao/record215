@@ -16,8 +16,8 @@ def player_fields(space, face, server):
     uid = re.fullmatch(r"https?://space\.bilibili\.com/([1-9]\d*)/?(?:[?#].*)?", space or "")
     if uid:
         result["uid"] = uid[1]
-    if re.fullmatch(r"https://i\d+\.hdslb\.com/bfs/face/[\w.@-]+", face or ""):
-        result["face"] = face
+    if re.fullmatch(r"https?://i\d+\.hdslb\.com/bfs/face/(?:member/)?[\w.@-]+", face or ""):
+        result["face"] = face.replace("http://", "https://", 1)
     if server in SERVERS:
         result["server"] = server
     return result
