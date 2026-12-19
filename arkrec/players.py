@@ -46,7 +46,7 @@ def fill_missing(page, rows, current, links):
         return len(cards)
 
     def click(locator):
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(1900)
         locator.click(timeout=12000)
         page.wait_for_timeout(800)
 
@@ -77,15 +77,18 @@ def fill_missing(page, rows, current, links):
         return
     # ArkRec caps category results at 2080. The active list has a different tail.
     pages = (min(2080, len(rows)) + size - 1) // size
-    if not any(map(needed, rows[:size*(pages//2)])):
+    first_gap = next((i for i, r in enumerate(rows) if needed(r)), len(rows))
+    if first_gap > size * (pages // 3) and first_gap < 2080:
         click(number(pages))
         read()
-        for i in range(pages-1, pages//2, -1):
+        for i in range(pages-1, first_gap // size, -1):
             if not any(map(needed, rows[:i*size])) or not button("上一页").is_enabled():
                 break
             click(button("上一页"))
             read()
-    else:
+            if i % 10 == 0:
+                print("Player metadata remaining:", sum(map(needed, rows)), flush=True)
+    elif first_gap < 2080:
         for i in range(1, pages):
             if not any(map(needed, rows[i*size:2080])) or not button("下一页").is_enabled():
                 break
