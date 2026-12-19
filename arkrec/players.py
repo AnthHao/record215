@@ -1,12 +1,20 @@
 """Fill historical player fields from the public 215 cards on first migration."""
 from collections import defaultdict
-from urllib.parse import quote
-
-from arkrec.crawl import CATEGORY
 from arkrec.videos import match_cards, read_cards
 
 
 def backfill(page, rows, current, links):
+    from playwright.sync_api import TimeoutError
+    try:
+        fill_missing(page, rows, current, links)
+    except TimeoutError:
+        print("::warning::Incomplete ArkRec player metadata. Keep matched profiles and resume later.")
+    print("Verified Bilibili faces:", len({r["raider"] for r in rows if links.get(r["_id"], {}).get("face")}),
+          "unmatched cards:", sum(r["story"] != "悖论模拟" and not links.get(r["_id"], {}).get("server")
+                                  for r in rows), flush=True)
+
+
+def fill_missing(page, rows, current, links):
     # Group by original video (including part) and author. Check stage and mode
     # as well: one video may contain several clears.
     lookup = defaultdict(list)
@@ -23,7 +31,7 @@ def backfill(page, rows, current, links):
         return page.get_by_role("button", name=label, exact=True)
 
     def read():
-        articles.first.get_by_role("link", name="跳转原址").wait_for(timeout=35000)
+        articles.first.get_by_role("link", name="跳转原址").wait_for(timeout=18000)
         cards = read_cards(articles)
         for card in cards:
             for r in lookup[card[1].strip(), card[2]]:
@@ -38,27 +46,58 @@ def backfill(page, rows, current, links):
         return len(cards)
 
     def click(locator):
-        page.wait_for_timeout(1800)
+        page.wait_for_timeout(500)
         locator.click(timeout=12000)
         page.wait_for_timeout(800)
 
-    page.goto("https://wiki.arkrec.com/category/" + quote(CATEGORY), wait_until="domcontentloaded")
+    nav = page.get_by_role("navigation", name="分页")
+    def number(i):
+        return nav.get_by_role("button", name=str(i), exact=True)
+
+    if number(1).count() and number(1).is_enabled():
+        click(number(1))
     size = read()
     if not any("server" in v for v in links.values()):
-        raise ValueError("No ArkRec server labels found")
+        print("::warning::No ArkRec server labels found")
+        return
+    # Use stage searches directly for small gaps instead of revisiting the whole directory.
+    def search_missing():
+        remaining = [r for r in rows if needed(r)]
+        print("Unmatched cards before stage search:", len(remaining), flush=True)
+        codes = list(dict.fromkeys(r["operation"] for r in remaining))
+        for code in codes[:18]:
+            if not any(needed(r) and r["operation"] == code for r in remaining):
+                continue
+            page.get_by_role("combobox", name="关卡名称").fill(code, timeout=12000)
+            page.wait_for_timeout(2400)
+            click(button("提交搜索"))
+            read()
+    if sum(map(needed, rows)) <= 35:
+        search_missing()
+        return
     # ArkRec caps category results at 2080. The active list has a different tail.
-    for i in range(1, (2080 + size - 1) // size):
-        if not any(map(needed, rows[i*size:2080])) or not button("下一页").is_enabled():
-            break
-        click(button("下一页"))
+    pages = (min(2080, len(rows)) + size - 1) // size
+    if not any(map(needed, rows[:size*(pages//2)])):
+        click(number(pages))
         read()
-        if i % 10 == 0:
-            print("Player metadata remaining:", sum(map(needed, rows)), flush=True)
+        for i in range(pages-1, pages//2, -1):
+            if not any(map(needed, rows[:i*size])) or not button("上一页").is_enabled():
+                break
+            click(button("上一页"))
+            read()
+    else:
+        for i in range(1, pages):
+            if not any(map(needed, rows[i*size:2080])) or not button("下一页").is_enabled():
+                break
+            click(button("下一页"))
+            read()
+            if i % 10 == 0:
+                print("Player metadata remaining:", sum(map(needed, rows)), flush=True)
     active = sorted(current, key=lambda r: r["_id"], reverse=True)
     if any(map(needed, active)):
         click(page.get_by_role("switch", name="隐藏旧纪录"))
         total_pages = (min(len(active), 2080) + size - 1) // size
-        last = page.get_by_role("navigation", name="分页").get_by_role("button", name=str(total_pages), exact=True)
+        last = number(total_pages)
         if last.count():
             click(last)
             read()
@@ -68,15 +107,4 @@ def backfill(page, rows, current, links):
                 click(button("上一页"))
                 read()
         click(page.get_by_role("switch", name="隐藏旧纪录"))
-    # Stage search covers old clears beyond the pagination cap.
-    remaining = [r for r in rows if needed(r)]
-    print("Unmatched cards before stage search:", len(remaining), flush=True)
-    codes = list(dict.fromkeys(r["operation"] for r in remaining))
-    for code in codes[:30]:
-        if not any(needed(r) and r["operation"] == code for r in remaining):
-            continue
-        page.get_by_role("combobox", name="关卡名称").fill(code, timeout=12000)
-        click(button("提交搜索"))
-        read()
-    print("Verified Bilibili faces:", len({r["raider"] for r in rows if links.get(r["_id"], {}).get("face")}),
-          "unmatched cards:", sum(map(needed, rows)), flush=True)
+    search_missing()

@@ -10,6 +10,8 @@
   const EVENTS = DATA.events;
   const HOME_TAB = "首页";
   const EXCLUSIVE_TAB = "独享纪录";
+  const PLAYERS_TAB = "攻略者";
+  const standAlone = [HOME_TAB, EXCLUSIVE_TAB, PLAYERS_TAB];
   const ROSTER = DATA.roster;
   const YEARS = [...new Set(ROSTER.map(o => o.released.slice(0, 4)))];
   const PAGE_SIZE = 20;
@@ -27,10 +29,15 @@
   // Fixed-width Beijing timestamps are sortable without browser time zone conversion.
   const newestFirst = (a, b) => (b.published || "").localeCompare(a.published || "");
   const BY_DATE = ALL_RECORDS.slice().sort((a, b) => newestFirst(a.rec, b.rec));
+  const servers = [...new Set(BY_DATE.map(it => it.rec.server).filter(Boolean))].sort();
+  const defaultPlayers = () => ({
+    name: "", kind: "", start: "", end: "", servers: new Set(), sort: "most", page: 0,
+  });
 
   const state = {
     type: HOME_TAB, eventId: null, query: "", homePage: 0, searchPage: 0,
     collapsed: new Set(), hideOld: true, year: "", fiveOnly: false, sort: "releaseAsc",
+    players: defaultPlayers(), player: "", playerPage: 0,
   };
 
   const $ = (s) => document.querySelector(s);
@@ -55,7 +62,7 @@
   // ---------- Tabs ----------
   function renderTabs() {
     tabsEl.innerHTML = "";
-    [HOME_TAB].concat(DATA.types, [EXCLUSIVE_TAB]).forEach((t) => {
+    [HOME_TAB].concat(DATA.types, [EXCLUSIVE_TAB, PLAYERS_TAB]).forEach((t) => {
       const b = document.createElement("button");
       const active = t === state.type && !state.query.trim();
       b.className = "tab" + (active ? " active" : "");
@@ -65,11 +72,12 @@
         state.type = t;
         state.query = "";
         searchEl.value = "";
-        if (![HOME_TAB, EXCLUSIVE_TAB].includes(t)) {
+        state.player = "";
+        if (!standAlone.includes(t)) {
           const first = eventsOfType(t)[0];
           state.eventId = first ? first.id : null;
         }
-        const dest = [HOME_TAB, EXCLUSIVE_TAB].includes(t) ? t : state.eventId;
+        const dest = standAlone.includes(t) ? t : state.eventId;
         location.hash = encodeURIComponent(dest);
         render();
       };
@@ -189,7 +197,7 @@
       <div class="row-tags">${tags}</div>
       <div class="ops">${ops}</div>
       <div class="row-meta">
-        <div class="author">${esc(r.author || "—")}</div>
+        <div class="author">${authorLink(r.author)}</div>
         <div class="date">${publication(r)}</div>
         ${videoLink(r)}
       </div>
@@ -259,8 +267,8 @@
       <button class="pg-btn" ${page >= pages - 1 ? "disabled" : ""} data-pg="${page + 1}">下一页 →</button>
     </div>`;
     return (
-      `<div class="event-head"><h2>${esc(title)}</h2>
-        <span class="meta">${metaPrefix} · 现行 ${current} 条${state.hideOld ? "" : " · 旧纪录仅供查阅"} · 按发布时间倒序（北京时间）</span></div>` +
+      (title ? `<div class="event-head"><h2>${esc(title)}</h2>
+        <span class="meta">${metaPrefix} · 现行 ${current} 条${state.hideOld ? "" : " · 旧纪录仅供查阅"} · 按发布时间倒序（北京时间）</span></div>` : "") +
       (total ? pager + slice.map(feedItemHtml).join("") + pager : '<div class="empty">暂无现行纪录</div>')
     );
   }
@@ -332,7 +340,7 @@
     $("#detailInfo").textContent = `${o.released} 实装 · ${o.count} 条独享纪录 · 北京时间`;
     $("#detailList").innerHTML = o.hits.map(hit => {
       const records = hit.recordIds.map(id => recordsById.get(id)).filter(Boolean).sort(newestFirst);
-      const links = records.map(r => `<div class="detail-source"><span>${esc(r.author)}<br>${publication(r)}</span>${videoLink(r)}</div>`).join("");
+      const links = records.map(r => `<div class="detail-source"><span>${authorLink(r.author)}<br>${publication(r)}</span>${videoLink(r)}</div>`).join("");
       return `<section class="detail-hit"><div class="detail-stage"><b>${esc(hit.episode)} · ${esc(hit.stage)} ${esc(hit.title)}</b>
         ${modeTag(hit.mode)}</div>${links || '<span class="unavailable">暂无原址</span>'}</section>`;
     }).join("") || '<div class="empty">暂无独享纪录</div>';
@@ -340,9 +348,174 @@
     $("#detailList").scrollTop = 0;
   }
 
+  // Player pages are built exclusively from the 215 feed.
+  const playerHash = name => "#" + encodeURIComponent(PLAYERS_TAB + (name ? "/" + name : ""));
+  const profile = name => DATA.players?.[name] || {};
+  const uidOf = name => /^[1-9]\d*$/.test(profile(name).uid) ? profile(name).uid : "";
+  function playerFace(name) {
+    const url = profile(name).face || "";
+    const img = /^https:\/\/i\d+\.hdslb\.com\/bfs\/face\/[\w.@-]+$/.test(url)
+      ? `<img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+    return `<span class="player-face" aria-hidden="true" data-initial="${esc(Array.from(name || "?")[0])}">${img}</span>`;
+  }
+
+  function authorLink(name) {
+    if (!name) return "—";
+    if (state.type === PLAYERS_TAB && state.player === name && !state.query.trim())
+      return `<span class="author-link">${playerFace(name)}<span>${esc(name)}</span></span>`;
+    return `<a class="author-link" href="${playerHash(name)}">${playerFace(name)}<span>${esc(name)}</span></a>`;
+  }
+
+  function filteredRecords() {
+    const f = state.players;
+    return BY_DATE.filter(({rec, type}) => {
+      const day = rec.published?.slice(0, 10) || "";
+      return visible(rec) && (!f.kind || type === f.kind) &&
+        (!f.start || day >= f.start) && (!f.end || day <= f.end) &&
+        (!f.servers.size || f.servers.has(rec.server));
+    });
+  }
+
+  function rankPlayers(records) {
+    const f = state.players, query = f.name.trim().toLowerCase();
+    const grouped = new Map();
+    for (const {rec} of records) {
+      const name = rec.author;
+      if (!name || (query && !name.toLowerCase().includes(query) && !uidOf(name).includes(query))) continue;
+      if (!grouped.has(name)) grouped.set(name, {name, count: 0, latest: rec.published, servers: new Set()});
+      const item = grouped.get(name);
+      if (!rec.old) item.count++;
+      if (rec.server) item.servers.add(rec.server);
+    }
+    const byCount = (a,b) => b.count - a.count;
+    const byDate = (a,b) => b.latest.localeCompare(a.latest);
+    return [...grouped.values()].sort((a,b) =>
+      (f.sort === "latest" ? byDate(a,b) || byCount(a,b) :
+        (f.sort === "fewest" ? -1 : 1) * byCount(a,b) || byDate(a,b)) ||
+      a.name.localeCompare(b.name, "zh-CN"));
+  }
+
+  function playerFilters(detail) {
+    const f = state.players;
+    const options = pairs => pairs.map(([v,label]) =>
+      `<option value="${esc(v)}">${esc(label)}</option>`).join("");
+    return `<div class="player-filters">
+      ${detail ? "" : `<label class="player-search">攻略者名称
+        <input type="search" id="playerName" placeholder="搜索名称或 B 站 UID" autocomplete="off" value="${esc(f.name)}"></label>`}
+      <label>关卡分类<select id="playerKind">${options([["","全部关卡"], ...DATA.types.map(t=>[t,typeLabel(t)])])}</select></label>
+      <div class="player-dates"><span>视频发布时间（北京时间）</span>
+        <div><input type="date" aria-label="开始日期" id="playerStart" value="${esc(f.start)}">
+        <span>至</span><input type="date" aria-label="结束日期" id="playerEnd" value="${esc(f.end)}"></div></div>
+      ${servers.length ? `<div class="player-servers"><span>服务器</span>
+        <div class="filters" role="group" aria-label="服务器">${["", ...servers].map(s =>
+          `<button data-server="${esc(s)}" aria-pressed="${s ? f.servers.has(s) : !f.servers.size}">${esc(s || "全部")}</button>`
+        ).join("")}</div></div>` : ""}
+      <button class="player-reset" type="button">重置筛选</button>
+    </div>`;
+  }
+
+  function updatePlayers() {
+    const f = state.players, out = $("#playerResults");
+    const summary = $("#playerSummary");
+    if (f.start && f.end && f.start > f.end) {
+      summary.textContent = "";
+      out.innerHTML = '<div class="empty">开始日期不能晚于结束日期。</div>';
+      return;
+    }
+    const records = filteredRecords();
+    if (state.player) {
+      const items = records.filter(it => it.rec.author === state.player);
+      const count = items.filter(it => !it.rec.old).length;
+      summary.textContent = `${count} 条现行纪录${!state.hideOld ? " · 另有 " + (items.length-count) + " 条旧纪录" : ""} · 按发布时间倒序（北京时间）`;
+      out.innerHTML = items.length ? feedHtml(items, state.playerPage, "", "") :
+        '<div class="empty">没有符合条件的纪录，请调整筛选或关闭「隐藏旧纪录」。</div>';
+      return;
+    }
+    const list = rankPlayers(records);
+    const size = 40, pages = Math.max(1, Math.ceil(list.length / size));
+    f.page = Math.min(f.page, pages - 1);
+    const start = f.page * size;
+    summary.textContent = `${list.length} 位攻略者 · ${list.reduce((sum,p)=>sum+p.count,0)} 条现行纪录${state.hideOld ? "" : " · 旧纪录不计数"}`;
+    const cards = list.slice(start, start + size).map((p,i) => {
+      const rank = start + i + 1;
+      return `<a class="player-card" href="${playerHash(p.name)}" title="${esc(p.name)} · 查看 215 纪录">
+        ${playerFace(p.name)}
+        <div class="player-info">
+          <strong>${esc(p.name)}</strong>
+          <div class="player-count"><b>${p.count}</b> 条纪录 <span>${esc([...p.servers].sort().join(" / "))}</span></div>
+          <time datetime="${p.latest.slice(0,10)}">最后活跃 ${p.latest.slice(0,10)}</time>
+        </div>
+        <span class="player-rank${rank <= 3 && f.sort === "most" ? " podium" : ""}">#${rank}</span>
+      </a>`;
+    }).join("");
+    const pageButton = (i,label) =>
+      `<button class="pg-btn" data-player-page="${i}" ${i<0 || i>=pages ? "disabled" : ""} ${i===f.page ? 'aria-current="page"' : ""}>${label}</button>`;
+    const pager = pages === 1 ? "" : `<div class="pager player-pager">${pageButton(f.page-1,"上一页")}
+      ${Array.from({length:pages},(_,i)=> pageButton(i,i+1)).join("")}${pageButton(f.page+1,"下一页")}</div>`;
+    out.innerHTML = cards ? `<div class="player-grid">${cards}</div>${pager}`
+      : '<div class="empty">没有找到符合条件的攻略者。</div>';
+  }
+
+  function renderPlayers() {
+    const f = state.players, name = state.player, uid = uidOf(name);
+    const heading = name ? `<a class="back-players" href="${playerHash("")}">← 全部攻略者</a>
+      <div class="player-profile">${playerFace(name)}<div><h2>${esc(name)}</h2>
+        ${uid ? `<a href="https://space.bilibili.com/${uid}" target="_blank" rel="noopener noreferrer">B 站空间 · UID ${uid} ↗</a>` : ""}
+      </div></div>` :
+      '<div class="event-head"><h2>攻略者</h2><span class="meta">精二1级五星队 · 仅统计现行纪录</span></div>';
+    contentEl.innerHTML = `<section class="players">
+      ${heading}${playerFilters(!!name)}
+      <div class="player-summary"><span id="playerSummary" aria-live="polite"></span>
+        ${name ? "" : `<select id="playerSort" aria-label="攻略者排序">
+          <option value="most">纪录数 ↓ 从多到少</option>
+          <option value="fewest">纪录数 ↑ 从少到多</option>
+          <option value="latest">最后活跃 ↓ 从新到旧</option>
+        </select>`}
+      </div>
+      <div id="playerResults"></div>
+    </section>`;
+    $("#playerKind").value = f.kind;
+    if (!name) {
+      $("#playerSort").value = f.sort;
+      $("#playerSort").onchange = ev => { f.sort = ev.target.value; f.page = 0; updatePlayers(); };
+      $("#playerName").oninput = ev => { f.name = ev.target.value; f.page = 0; updatePlayers(); };
+    }
+    for (const [id,key] of [["playerKind","kind"],["playerStart","start"],["playerEnd","end"]]) {
+      $("#" + id).onchange = ev => {
+        f[key] = ev.target.value;
+        f.page = state.playerPage = 0;
+        updatePlayers();
+      };
+    }
+    document.querySelectorAll("[data-server]").forEach(b => {
+      b.onclick = () => {
+        const s = b.dataset.server;
+        if (!s) f.servers.clear();
+        else if (f.servers.has(s)) f.servers.delete(s);
+        else f.servers.add(s);
+        f.page = state.playerPage = 0;
+        renderPlayers();
+      };
+    });
+    $(".player-reset").onclick = () => {
+      state.players = defaultPlayers();
+      state.playerPage = 0;
+      renderPlayers();
+    };
+    $("#playerResults").onclick = ev => {
+      const pg = ev.target.closest("[data-player-page]");
+      if (!pg) return;
+      f.page = Number(pg.dataset.playerPage);
+      updatePlayers();
+      window.scrollTo(0, 0);
+    };
+    updatePlayers();
+    window.scrollTo(0, 0);
+  }
+
   function render() {
     renderTabs();
-    const noSidebar = state.query.trim() || [HOME_TAB, EXCLUSIVE_TAB].includes(state.type);
+    const noSidebar = state.query.trim() || standAlone.includes(state.type);
     layoutEl.classList.toggle("no-side", !!noSidebar);
     toggle.parentElement.hidden = !state.query.trim() && [EXCLUSIVE_TAB].includes(state.type);
     if (noSidebar) sideEl.classList.remove("open");
@@ -361,6 +534,11 @@
       renderExclusive();
       return;
     }
+    if (state.type === PLAYERS_TAB) {
+      sideEl.innerHTML = "";
+      renderPlayers();
+      return;
+    }
     if (!state.eventId || !byId[state.eventId] || byId[state.eventId].type !== state.type) {
       const first = eventsOfType(state.type)[0];
       state.eventId = first ? first.id : null;
@@ -373,7 +551,7 @@
   toggle.onchange = () => {
     state.hideOld = toggle.checked;
     try { localStorage.setItem("215.hideOld", String(state.hideOld)); } catch {}
-    state.homePage = state.searchPage = 0;
+    state.homePage = state.searchPage = state.playerPage = state.players.page = 0;
     render();
   };
   let tSearch;
@@ -405,10 +583,11 @@
       renderExclusive();
       return;
     }
-    const pg = ev.target.closest(".pg-btn");
+    const pg = ev.target.closest("[data-pg]");
     if (pg && !pg.hasAttribute("disabled")) {
       const p = +pg.dataset.pg;
       if (state.query.trim()) state.searchPage = p;
+      else if (state.type === PLAYERS_TAB && state.player) state.playerPage = p;
       else state.homePage = p;
       render();
       return;
@@ -433,8 +612,12 @@
       state.searchPage = 0;
       return true;
     }
-    if ([HOME_TAB, EXCLUSIVE_TAB].includes(id)) {
-      state.type = id;
+    if (standAlone.includes(id) || id.startsWith(PLAYERS_TAB + "/")) {
+      const fromList = state.type === PLAYERS_TAB && !state.query.trim();
+      state.player = id.startsWith(PLAYERS_TAB + "/") ? id.slice(PLAYERS_TAB.length + 1) : "";
+      if (state.player && !fromList) state.players = defaultPlayers();
+      state.playerPage = 0;
+      state.type = state.player ? PLAYERS_TAB : id;
       state.query = "";
       searchEl.value = "";
       return true;
@@ -449,6 +632,17 @@
     return false;
   }
   window.addEventListener("hashchange", () => {
+    clearTimeout(tSearch);
+    if ($("#details").open) $("#details").close();
+    if (applyHash()) render();
+  });
+  // A search may overlay the same profile URL. Clicking that author must still exit search.
+  document.addEventListener("click", ev => {
+    const link = ev.target.closest("a.author-link");
+    if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || link.hash !== location.hash) return;
+    ev.preventDefault();
+    clearTimeout(tSearch);
+    if ($("#details").open) $("#details").close();
     if (applyHash()) render();
   });
 
