@@ -141,5 +141,9 @@ def sync_videos(snapshot, *, channel=None, refresh_first=False):
                 button("提交搜索").click()
                 page.wait_for_timeout(2300)
                 collect(expected)
+            if refresh_first:
+                from arkrec.players import refresh_names
+                refresh_names(page, rows, links)
+                save_links(links)
         finally:
             browser.close()

@@ -187,9 +187,12 @@ def build(snapshot, links=None):
         video = links.get(r["_id"], {})
         player = players.setdefault(r["raider"], {})
         if video.get("uid") and "uid" not in player:
+            player.clear()
             player["uid"] = video["uid"]
-        if video.get("face") and "face" not in player and player.get("uid") == video.get("uid"):
-            player["face"] = video["face"]
+        if player.get("uid") == video.get("uid"):
+            for key in ("display", "aliases", "face", "channel"):
+                if video.get(key):
+                    player.setdefault(key, video[key])
     return dict(generatedAt=snapshot["updated"], category=CATEGORY, types=TYPES, events=ordered,
                 roster=roster, players=players)
 

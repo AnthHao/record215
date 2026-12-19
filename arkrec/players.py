@@ -1,14 +1,117 @@
-"""Fill historical player fields from the public 215 cards on first migration."""
+"""Public profiles for authors already present in the 215 feed."""
 from collections import defaultdict
+from html import unescape
+import re
 import time
+from urllib.parse import parse_qs, urlsplit
+
 import requests
 
 from arkrec.videos import match_cards, player_fields, read_cards
 
 
+def refresh_names(page, rows, links):
+    """Keep credits intact and refresh the public nickname of multi-credit UIDs."""
+    from playwright.sync_api import Error
+    groups = defaultdict(list)
+    for row in rows:
+        info = links.get(row["_id"], {})
+        if row["story"] != "悖论模拟" and re.fullmatch(r"[1-9]\d*", info.get("uid", "")):
+            groups[info["uid"]].append((row["raider"], info))
+
+    updated = 0
+    for uid, entries in groups.items():
+        credits = {name for name, _ in entries}
+        if len(credits) < 2:
+            continue
+        try:
+            url = "https://space.bilibili.com/" + uid
+            response = page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            name, sep, _ = page.title().partition("的个人空间-")
+            if not (response and response.ok and page.url.split("?")[0].rstrip("/") == url
+                    and sep and name.strip()):
+                break
+        except Error:
+            break
+        former = {a for _, info in entries for a in info.get("aliases", [])}
+        former.update(info["display"] for _, info in entries if info.get("display"))
+        aliases = sorted(former - credits - {name})
+        for _, info in entries:
+            info["display"] = name
+            if aliases:
+                info["aliases"] = aliases
+            else:
+                info.pop("aliases", None)
+        updated += 1
+        time.sleep(2)
+    print("Updated Bilibili nicknames:", updated, "(other accounts keep their cached names)")
+
+
+def youtube_id(url):
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    parts = parsed.path.strip("/").split("/")
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+        if parts == ["watch"]:
+            video = parse_qs(parsed.query).get("v", [""])[0]
+        elif len(parts) == 2 and parts[0] in {"live", "shorts", "embed"}:
+            video = parts[1]
+        else:
+            return None
+    elif host == "youtu.be":
+        video = parts[0]
+    else:
+        return None
+    return video if re.fullmatch(r"[\w-]{11}", video, re.ASCII) else None
+
+
+def fill_channels(data):
+    """Only follow a credited video or an already verified channel, never a name search."""
+    players = data["players"]
+    videos = defaultdict(dict)
+    for event in data["events"]:
+        for stage in event["stages"]:
+            for r in stage["records"]:
+                player = players[r["author"]]
+                if player_fields(None, player.get("face"), None).get("face"):
+                    continue
+                video = youtube_id(r["source"])
+                if video:
+                    videos[r["author"]][video] = r["published"]
+    with requests.Session() as client:
+        client.headers.update({"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US"})
+        for name, ids in videos.items():
+            player = players[name]
+            channel = player.get("channel", "")
+            try:
+                if not re.fullmatch(r"UC[\w-]{22}", channel, re.ASCII):
+                    for video in sorted(ids, key=ids.get, reverse=True)[:3]:
+                        watch = client.get("https://www.youtube.com/watch?v=" + video, timeout=15)
+                        if watch.status_code in (403, 404):
+                            continue
+                        watch.raise_for_status()
+                        match = re.search(r'"externalChannelId":"(UC[\w-]{22})"', watch.text, re.ASCII)
+                        if match:
+                            channel = match[1]
+                            break
+                    else:
+                        continue
+                res = client.get("https://www.youtube.com/channel/" + channel, timeout=15)
+                res.raise_for_status()
+                image = re.search(r'<meta property="og:image" content="([^"]+)"', res.text)
+                face = unescape(image[1]) if image else ""
+                if re.fullmatch(r"https://yt3\.(?:googleusercontent|ggpht)\.com/[\w./=-]+", face):
+                    player.update(channel=channel, face=face)
+            except requests.RequestException as error:
+                print("YouTube profile unavailable, retaining cached metadata:", type(error).__name__)
+                if error.response is not None and error.response.status_code == 429:
+                    break
+
+
 def fill_faces(players):
     """Resolve missing images only by a public Bilibili UID already supplied by ArkRec."""
-    pending = [p for p in players.values() if p.get("uid") and not p.get("face")]
+    pending = [p for p in players.values() if p.get("uid")
+               and not player_fields(None, p.get("face"), None).get("face")]
     with requests.Session() as client:
         client.headers.update({"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"})
         for p in pending[:10]:

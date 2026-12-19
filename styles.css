@@ -375,6 +375,7 @@ html, body {
 .player-pager [aria-current] { background: #83bbff; color: #071527; font-weight: 700; }
 .player-profile { display: flex; align-items: center; gap: 16px; margin: 20px 0; overflow-wrap: anywhere; }
 .player-profile h2 { margin: 0 0 4px; font-size: 24px; }
+.player-aliases { margin: 4px 0 6px; color: var(--text-dim); font-size: 14px; }
 .player-profile .player-face { --diameter: 68px; }
 .player-profile a, .back-players { color: var(--accent); text-decoration: none; font-size: 14px; }
 .player-profile a:hover, .back-players:hover { text-decoration: underline; }

@@ -281,7 +281,7 @@
   // ---------- Search (global, all records, date desc) ----------
   function matchRec(r, stage, q) {
     if (stage.toLowerCase().includes(q)) return true;
-    if ((r.author || "").toLowerCase().includes(q)) return true;
+    if (byAuthor.get(r.author)?.search.includes(q)) return true;
     return r.ops.some(
       (o) => (o.text || "").toLowerCase().includes(q) || (o.name || "").toLowerCase().includes(q)
     );
@@ -348,22 +348,48 @@
     $("#detailList").scrollTop = 0;
   }
 
-  // Player pages are built exclusively from the 215 feed.
-  const playerHash = name => "#" + encodeURIComponent(PLAYERS_TAB + (name ? "/" + name : ""));
-  const profile = name => DATA.players?.[name] || {};
-  const uidOf = name => /^[1-9]\d*$/.test(profile(name).uid) ? profile(name).uid : "";
-  function playerFace(name) {
-    const url = profile(name).face || "";
-    const img = /^https:\/\/i\d+\.hdslb\.com\/bfs\/(?:face\/(?:member\/)?|baselabs\/)[\w.@-]+$/.test(url)
-      ? `<img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
-    return `<span class="player-face" aria-hidden="true" data-initial="${esc(Array.from(name || "?")[0])}">${img}</span>`;
+  // Build identities before filtering, so a date range never changes the name
+  // or hides the other aliases. Original ArkRec credits stay on the records.
+  const byAuthor = new Map(), byUid = new Map();
+  for (const {rec: {author}} of BY_DATE) {
+    if (!author || byAuthor.has(author)) continue;
+    const info = DATA.players?.[author] || {};
+    const uid = /^[1-9]\d*$/.test(info.uid) ? String(info.uid) : "";
+    const player = byUid.get(uid) || {uid, name: author, aliases: new Set()};
+    if (uid) byUid.set(uid, player);
+    byAuthor.set(author, player);
+    player.aliases.add(author);
+    for (const alias of info.aliases || []) player.aliases.add(alias);
+    if (info.display) player.name = info.display;
+    if (/^UC[\w-]{22}$/.test(info.channel)) player.channel = info.channel;
+    if (/^https:\/\/i\d+\.hdslb\.com\/bfs\/(?:face\/(?:member\/)?|baselabs\/)[\w.@-]+$/.test(info.face))
+      player.face = info.face;
+    else if (/^https:\/\/yt3\.(?:googleusercontent|ggpht)\.com\/[\w./=-]+$/.test(info.face))
+      player.youtubeFace = info.face;
+  }
+  for (const p of new Set(byAuthor.values())) {
+    p.aliases.delete(p.name);
+    p.search = [p.name, ...p.aliases, p.uid].join("\n").toLowerCase();
+  }
+
+  function playerHash(p) {
+    const id = p ? (p.uid ? "uid/" + p.uid : p.name) : "";
+    return "#" + encodeURIComponent(PLAYERS_TAB + (id ? "/" + id : ""));
+  }
+
+  function playerFace(p) {
+    const url = p.face || p.youtubeFace;
+    const img = url ? '<img src="' + esc(url) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' : "";
+    return '<span class="player-face" aria-hidden="true" data-initial="' + esc(Array.from(p.name)[0]) + '">' + img + '</span>';
   }
 
   function authorLink(name) {
-    if (!name) return "—";
-    if (state.type === PLAYERS_TAB && state.player === name && !state.query.trim())
-      return `<span class="author-link">${playerFace(name)}<span>${esc(name)}</span></span>`;
-    return `<a class="author-link" href="${playerHash(name)}">${playerFace(name)}<span>${esc(name)}</span></a>`;
+    const p = byAuthor.get(name);
+    if (!p) return "—";
+    const label = playerFace(p) + "<span>" + esc(p.name) + "</span>";
+    if (state.type === PLAYERS_TAB && state.player === p && !state.query.trim())
+      return '<span class="author-link">' + label + '</span>';
+    return '<a class="author-link" href="' + playerHash(p) + '">' + label + '</a>';
   }
 
   function filteredRecords() {
@@ -380,10 +406,10 @@
     const f = state.players, query = f.name.trim().toLowerCase();
     const grouped = new Map();
     for (const {rec} of records) {
-      const name = rec.author;
-      if (!name || (query && !name.toLowerCase().includes(query) && !uidOf(name).includes(query))) continue;
-      if (!grouped.has(name)) grouped.set(name, {name, count: 0, latest: rec.published, servers: new Set()});
-      const item = grouped.get(name);
+      const player = byAuthor.get(rec.author);
+      if (!player || !player.search.includes(query)) continue;
+      if (!grouped.has(player)) grouped.set(player, {...player, count: 0, latest: rec.published, servers: new Set()});
+      const item = grouped.get(player);
       if (!rec.old) item.count++;
       if (rec.server) item.servers.add(rec.server);
     }
@@ -401,7 +427,7 @@
       `<option value="${esc(v)}">${esc(label)}</option>`).join("");
     return `<div class="player-filters">
       ${detail ? "" : `<label class="player-search">攻略者名称
-        <input type="search" id="playerName" placeholder="搜索名称或 B 站 UID" autocomplete="off" value="${esc(f.name)}"></label>`}
+        <input type="search" id="playerName" placeholder="现名、曾用名或 B 站 UID" autocomplete="off" value="${esc(f.name)}"></label>`}
       <label>关卡分类<select id="playerKind">${options([["","全部关卡"], ...DATA.types.map(t=>[t,typeLabel(t)])])}</select></label>
       <div class="player-dates"><span>视频发布时间（北京时间）</span>
         <div><input type="date" aria-label="开始日期" id="playerStart" value="${esc(f.start)}">
@@ -424,7 +450,7 @@
     }
     const records = filteredRecords();
     if (state.player) {
-      const items = records.filter(it => it.rec.author === state.player);
+      const items = records.filter(it => byAuthor.get(it.rec.author) === state.player);
       const count = items.filter(it => !it.rec.old).length;
       summary.textContent = `${count} 条现行纪录${!state.hideOld ? " · 另有 " + (items.length-count) + " 条旧纪录" : ""} · 按发布时间倒序（北京时间）`;
       out.innerHTML = items.length ? feedHtml(items, state.playerPage, "", "") :
@@ -438,8 +464,8 @@
     summary.textContent = `${list.length} 位攻略者 · ${list.reduce((sum,p)=>sum+p.count,0)} 条现行纪录${state.hideOld ? "" : " · 旧纪录不计数"}`;
     const cards = list.slice(start, start + size).map((p,i) => {
       const rank = start + i + 1;
-      return `<a class="player-card" href="${playerHash(p.name)}" title="${esc(p.name)} · 查看 215 纪录">
-        ${playerFace(p.name)}
+      return `<a class="player-card" href="${playerHash(p)}" title="${esc(p.name)} · 查看 215 纪录">
+        ${playerFace(p)}
         <div class="player-info">
           <strong>${esc(p.name)}</strong>
           <div class="player-count"><b>${p.count}</b> 条纪录 <span>${esc([...p.servers].sort().join(" / "))}</span></div>
@@ -457,10 +483,13 @@
   }
 
   function renderPlayers() {
-    const f = state.players, name = state.player, uid = uidOf(name);
-    const heading = name ? `<a class="back-players" href="${playerHash("")}">← 全部攻略者</a>
-      <div class="player-profile">${playerFace(name)}<div><h2>${esc(name)}</h2>
+    const f = state.players, p = state.player;
+    const {name, uid, channel, aliases} = p || {};
+    const heading = name ? `<a class="back-players" href="${playerHash()}">← 全部攻略者</a>
+      <div class="player-profile">${playerFace(p)}<div><h2>${esc(name)}</h2>
+        ${aliases.size ? `<div class="player-aliases">曾用名　${esc([...aliases].join("、"))}</div>` : ""}
         ${uid ? `<a href="https://space.bilibili.com/${uid}" target="_blank" rel="noopener noreferrer">B 站空间 · UID ${uid} ↗</a>` : ""}
+        ${channel ? `<a href="https://www.youtube.com/channel/${channel}" target="_blank" rel="noopener noreferrer">YouTube 频道 ↗</a>` : ""}
       </div></div>` :
       '<div class="event-head"><h2>攻略者</h2><span class="meta">精二1级五星队 · 仅统计现行纪录</span></div>';
     contentEl.innerHTML = `<section class="players">
@@ -614,10 +643,12 @@
     }
     if (standAlone.includes(id) || id.startsWith(PLAYERS_TAB + "/")) {
       const fromList = state.type === PLAYERS_TAB && !state.query.trim();
-      state.player = id.startsWith(PLAYERS_TAB + "/") ? id.slice(PLAYERS_TAB.length + 1) : "";
+      const detail = id.startsWith(PLAYERS_TAB + "/");
+      const key = detail ? id.slice(PLAYERS_TAB.length + 1) : "";
+      state.player = byAuthor.get(key) || (key.startsWith("uid/") ? byUid.get(key.slice(4)) : null);
       if (state.player && !fromList) state.players = defaultPlayers();
       state.playerPage = 0;
-      state.type = state.player ? PLAYERS_TAB : id;
+      state.type = detail ? PLAYERS_TAB : id;
       state.query = "";
       searchEl.value = "";
       return true;
