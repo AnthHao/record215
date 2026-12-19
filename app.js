@@ -354,7 +354,7 @@
   const uidOf = name => /^[1-9]\d*$/.test(profile(name).uid) ? profile(name).uid : "";
   function playerFace(name) {
     const url = profile(name).face || "";
-    const img = /^https:\/\/i\d+\.hdslb\.com\/bfs\/face\/(?:member\/)?[\w.@-]+$/.test(url)
+    const img = /^https:\/\/i\d+\.hdslb\.com\/bfs\/(?:face\/(?:member\/)?|baselabs\/)[\w.@-]+$/.test(url)
       ? `<img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
     return `<span class="player-face" aria-hidden="true" data-initial="${esc(Array.from(name || "?")[0])}">${img}</span>`;
   }

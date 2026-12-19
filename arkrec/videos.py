@@ -16,7 +16,7 @@ def player_fields(space, face, server):
     uid = re.fullmatch(r"https?://space\.bilibili\.com/([1-9]\d*)/?(?:[?#].*)?", space or "")
     if uid:
         result["uid"] = uid[1]
-    if re.fullmatch(r"https?://i\d+\.hdslb\.com/bfs/face/(?:member/)?[\w.@-]+", face or ""):
+    if re.fullmatch(r"https?://i\d+\.hdslb\.com/bfs/(?:face/(?:member/)?|baselabs/)[\w.@-]+", face or ""):
         result["face"] = face.replace("http://", "https://", 1)
     if server in SERVERS:
         result["server"] = server
@@ -30,7 +30,7 @@ def read_cards(articles):
       e.querySelectorAll("p")[1]?.textContent || "",
       !!e.querySelector('img[alt="沙盘推演"]') || e.innerText.includes("沙盘推演"),
       e.querySelector('a[href*="space.bilibili.com/"]')?.href,
-      e.querySelector('img[src*="hdslb.com/bfs/face/"]')?.src,
+      e.querySelector('img[src*="hdslb.com/bfs/face/"],img[src*="hdslb.com/bfs/baselabs/"]')?.src,
       e.innerText.split(/\n/).map(s=>s.trim()).find(s=>/^(CN|EN|TW|JP|KR)$/.test(s))
     ])""")
 
