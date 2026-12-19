@@ -10,9 +10,37 @@ import requests
 from arkrec.videos import match_cards, player_fields, read_cards
 
 
+def public_card(client, uid):
+    try:
+        res = client.get("https://api.bilibili.com/x/web-interface/card",
+                         params={"mid": uid}, timeout=12,
+                         headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"})
+        res.raise_for_status()
+        payload = res.json()
+        if payload.get("code") == 0:
+            card = payload["data"]["card"]
+            if str(card["mid"]) == uid:
+                return card
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        pass
+    return {}
+
+
+def space_name(page, uid):
+    from playwright.sync_api import Error
+    url = "https://space.bilibili.com/" + uid
+    try:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        name, sep, _ = page.title().partition("的个人空间-")
+        if response and response.ok and page.url.split("?")[0].rstrip("/") == url and sep:
+            return name.strip()
+    except Error:
+        pass
+    return ""
+
+
 def refresh_names(page, rows, links):
     """Keep credits intact and refresh the public nickname of multi-credit UIDs."""
-    from playwright.sync_api import Error
     groups = defaultdict(list)
     for row in rows:
         info = links.get(row["_id"], {})
@@ -20,18 +48,16 @@ def refresh_names(page, rows, links):
             groups[info["uid"]].append((row["raider"], info))
 
     updated = 0
+    use_space = True
     for uid, entries in groups.items():
         credits = {name for name, _ in entries}
         if len(credits) < 2:
             continue
-        try:
-            url = "https://space.bilibili.com/" + uid
-            response = page.goto(url, wait_until="domcontentloaded", timeout=15000)
-            name, sep, _ = page.title().partition("的个人空间-")
-            if not (response and response.ok and page.url.split("?")[0].rstrip("/") == url
-                    and sep and name.strip()):
-                break
-        except Error:
+        name = space_name(page, uid) if use_space else ""
+        if not name:
+            use_space = False
+            name = public_card(requests, uid).get("name")
+        if not name:
             break
         former = {a for _, info in entries for a in info.get("aliases", [])}
         former.update(info["display"] for _, info in entries if info.get("display"))
@@ -113,22 +139,13 @@ def fill_faces(players):
     pending = [p for p in players.values() if p.get("uid")
                and not player_fields(None, p.get("face"), None).get("face")]
     with requests.Session() as client:
-        client.headers.update({"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"})
         for p in pending[:10]:
             time.sleep(1.5)
-            try:
-                res = client.get("https://api.bilibili.com/x/web-interface/card",
-                                 params={"mid": p["uid"]}, timeout=12)
-                res.raise_for_status()
-                payload = res.json()
-                if payload.get("code") != 0:
-                    break
-                card = payload["data"]["card"]
-                if str(card["mid"]) == p["uid"]:
-                    p.update(player_fields(None, card["face"], None))
-            except (requests.RequestException, ValueError, TypeError, KeyError):
+            card = public_card(client, p["uid"])
+            if not card:
                 print("Bilibili avatars unavailable. Keeping existing player profiles.")
                 break
+            p.update(player_fields(None, card.get("face"), None))
 
 
 def backfill(page, rows, current, links):
